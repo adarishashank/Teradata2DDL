@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Teradata → Databricks DDL Converter</title>
+<style>
+  :root { --bg:#0b1020; --card:#111934; --ink:#eaf0ff; --muted:#9fb2ff; --accent:#7aa2ff; --ok:#35c88a; --warn:#f5c451; --err:#ff6b6b; }
+  body { margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial; background:var(--bg); color:var(--ink); }
+  header { padding:20px 24px; border-bottom:1px solid #1d2750; display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-size:18px; margin:0; letter-spacing:0.3px;}
+  .wrap { max-width:1200px; margin:24px auto; padding:0 16px; display:grid; gap:16px; grid-template-columns: 1fr 1fr; }
+  .card { background:var(--card); border:1px solid #1d2750; border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 10px 0; font-size:15px; color:var(--muted); }
+  textarea, select, input[type="text"] { width:100%; background:#0c1430; color:var(--ink); border:1px solid #1d2750; border-radius:10px; padding:12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size:13px; }
+  textarea { min-height:240px; resize:vertical; }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin:10px 0 0 0; }
+  .pill { display:inline-flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid #26357a; border-radius:999px; color:var(--muted); font-size:12px; background:#0c1430; }
+  .btnbar { display:flex; gap:10px; flex-wrap:wrap; }
+  button { background:var(--accent); color:#081028; border:0; padding:10px 14px; border-radius:10px; font-weight:600; cursor:pointer; }
+  button.secondary { background:#172556; color:var(--ink); border:1px solid #2b3c84; }
+  button.ghost { background:transparent; color:var(--muted); border:1px dashed #35489a; }
+  pre { white-space:pre-wrap; word-wrap:break-word; background:#0c1430; border:1px solid #1d2750; border-radius:10px; padding:12px; font-size:12.5px; }
+  .tag { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid #26357a; background:#0c1430; color:var(--muted); }
+  .ok { color:var(--ok); }
+  .warn { color:var(--warn); }
+  .err { color:var(--err); }
+  .small { font-size:12px; color:var(--muted); }
+  .grid-3 { display:grid; grid-template-columns: repeat(3,1fr); gap:10px; }
+  .foot { text-align:center; color:var(--muted); padding:12px 0 24px; font-size:12px; }
+  a { color:#bcd2ff; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+  .hint { margin-top:8px; font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Teradata → Databricks DDL Converter</h1>
+  <div class="pill">Heuristics-based recommendation • Delta best practices</div>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <h2>1) Paste Teradata DDL</h2>
+    <textarea id="input" placeholder="Paste Teradata CREATE TABLE/VIEW DDL here…"></textarea>
+    <div class="row">
+      <div>
+        <label class="small">Target catalog.schema (Databricks UC)</label>
+        <input id="targetNs" type="text" placeholder="e.g. uc_dev_apac_mdip_01.gold_amesacoman"/>
+      </div>
+      <div>
+        <label class="small">Target table/view name (optional override)</label>
+        <input id="targetName" type="text" placeholder="(leave blank to reuse TD name)"/>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="small">Recommendation mode</label>
+        <select id="recoMode">
+          <option value="auto">Auto (analyze & decide)</option>
+          <option value="delta">Force Delta table</option>
+          <option value="parquet">Force Standard (Parquet) table</option>
+          <option value="view">Force View</option>
+        </select>
+      </div>
+      <div>
+        <label class="small">Text handling</label>
+        <select id="textMode">
+          <option value="string">Map CHAR/VARCHAR → STRING (safer)</option>
+          <option value="varchar">Keep VARCHAR/CHAR with lengths (ANSI)</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid-3" style="margin-top:10px;">
+      <label><input id="useCluster" type="checkbox" checked> Use <span class="mono">CLUSTER BY</span> for TD PI/partition</label>
+      <label><input id="usePartition" type="checkbox"> Use <span class="mono">PARTITIONED BY</span> instead (big shards)</label>
+      <label><input id="emitConstraints" type="checkbox" checked> Emit PK/UNIQUE as NOT ENFORCED</label>
+    </div>
+    <div class="hint">Tip: If both “Use CLUSTER BY” and “Use PARTITIONED BY” are checked, PARTITIONED BY wins (and CLUSTER BY is added as a comment).</div>
+    <div style="margin-top:12px" class="btnbar">
+      <button id="convertBtn">Convert</button>
+      <button class="secondary" id="sampleBtn">Load sample TD DDL</button>
+      <button class="ghost" id="clearBtn">Clear</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2) Output — Databricks DDL</h2>
+    <div class="row">
+      <span class="tag" id="detectedTag">Detected: —</span>
+      <span class="tag" id="recommendTag">Recommendation: —</span>
+    </div>
+    <div style="margin-top:10px;" class="btnbar">
+      <button id="downloadSql">Download SQL</button>
+      <button class="secondary" id="downloadExplain">Download Explanation</button>
+      <button class="ghost" id="copySql">Copy SQL</button>
+    </div>
+    <pre id="sqlOut" style="margin-top:10px;"></pre>
+  </div>
+
+  <div class="card" style="grid-column:1 / -1;">
+    <h2>3) What I did & why (explanation)</h2>
+    <pre id="why"></pre>
+  </div>
+</div>
+
+<div class="foot">Built for robust Teradata → Databricks migrations. No servers, no dependencies.</div>
+
+<script>
+/* ===== Utilities ===== */
+function dl(filename, text) {
+  const a = document.createElement('a');
+  a.setAttribute('href','data:text/plain;charset=utf-8,'+encodeURIComponent(text));
+  a.setAttribute('download', filename);
+  a.style.display='none';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+}
+function copy(text){ navigator.clipboard.writeText(text||''); }
+
+/* ===== Core parsing & mapping ===== */
+const TD_TYPES = [
+  'BYTEINT','SMALLINT','INTEGER','INT','BIGINT',
+  'DECIMAL','NUMERIC','NUMBER',
+  'FLOAT','REAL','DOUBLE','DOUBLE PRECISION',
+  'CHAR','VARCHAR','CLOB','BLOB','VARBYTE','BYTE','LONG VARGRAPHIC','GRAPHIC','VARGRAPHIC',
+  'DATE','TIME','TIMESTAMP','INTERVAL',
+  'BYTE','VARBYTE'
+];
+
+// Map TD data types to Databricks types
+function mapType(tdTypeRaw, textMode, why) {
+  const t = tdTypeRaw.trim().replace(/\s+/g,' ').toUpperCase();
+  const len = (t.match(/\(([^)]+)\)/)?.[1] || '').trim();
+  const base = t.replace(/\(([^)]+)\)/,'').replace(/ CHARACTER SET .+$/,'').replace(/ NOT CASESPECIFIC/g,'').trim();
+
+  // Note charset/casespecific
+  if (/CHARACTER SET\s+UNICODE/i.test(tdTypeRaw)) {
+    why.push(`- Found UNICODE charset → Databricks strings are UTF-8 natively; dropping charset clause.`);
+  }
+  if (/NOT CASESPECIFIC/i.test(tdTypeRaw)) {
+    why.push(`- Found NOT CASESPECIFIC → Databricks collations differ; treating as regular text (case-insensitivity handled differently).`);
+  }
+
+  // Numerics
+  if (base === 'BYTEINT') return 'TINYINT';
+  if (base === 'SMALLINT') return 'SMALLINT';
+  if (base === 'INTEGER' || base === 'INT') return 'INT';
+  if (base === 'BIGINT') return 'BIGINT';
+  if (base === 'DECIMAL' || base === 'NUMERIC' || base === 'NUMBER') {
+    const [p,s] = len ? len.split(',').map(x=>x.trim()) : [];
+    if (p) return `DECIMAL(${p}${s?','+s:''})`;
+    return 'DECIMAL(38,18)'; // conservative
+  }
+  if (base === 'FLOAT' || base === 'REAL' || base === 'DOUBLE' || base === 'DOUBLE PRECISION') return 'DOUBLE';
+
+  // Binary / LOB
+  if (base === 'BLOB' || base === 'VARBYTE' || base === 'BYTE') return 'BINARY';
+
+  // Date/Time
+  if (base === 'DATE') return 'DATE';
+  if (base === 'TIME') { why.push(`- TD TIME mapped to STRING (Databricks TIME exists but portability varies).`); return 'STRING'; }
+  if (base.startsWith('TIMESTAMP')) return 'TIMESTAMP'; // drop timezone/format
+  if (base.startsWith('INTERVAL')) { why.push(`- TD INTERVAL mapped to STRING (re-model as INT seconds or INTERVAL arithmetic post-load).`); return 'STRING'; }
+
+  // Textual
+  if (base === 'CLOB') return 'STRING';
+  if (base === 'CHAR' || base === 'VARCHAR' || base==='GRAPHIC' || base==='VARGRAPHIC' || base==='LONG VARGRAPHIC') {
+    if (textMode === 'varchar') {
+      const n = (len || '65535').replace(/\s/g,'');
+      return `${base==='CHAR'?'CHAR':'VARCHAR'}(${n})`;
+    }
+    return 'STRING';
+  }
+
+  // Fallback
+  why.push(`- Unmapped type "${tdTypeRaw.trim()}" → defaulting to STRING.`);
+  return 'STRING';
+}
+
+// Try to extract object kind, name, columns, constraints, PI, partitions
+function parseTeradata(ddl) {
+  const out = { kind:'unknown', name:'', schema:'', columns:[], constraints:[], primaryIndex:[], partitionBy:[], raw:ddl };
+
+  // Normalize
+  const src = ddl.replace(/--.*$/mg,'').replace(/\/\*[\s\S]*?\*\//g,'').trim();
+  const head = src.slice(0, 512).toUpperCase();
+
+  // Kind detection
+  if (/CREATE\s+VIEW/i.test(src)) out.kind = 'view';
+  else if (/CREATE\s+(MULTISET|SET)?\s*VOLATILE\s+TABLE/i.test(src)) out.kind = 'volatile';
+  else if (/CREATE\s+(MULTISET|SET)?\s*TABLE/i.test(src)) out.kind = 'table';
+
+  // Name
+  const nameMatch = src.match(/CREATE\s+(?:MULTISET|SET)?\s*(?:VOLATILE\s+)?(?:TABLE|VIEW)\s+([A-Za-z0-9_$."]+)/i);
+  if (nameMatch) {
+    const fq = nameMatch[1].replace(/"/g,'');
+    out.fqName = fq;
+    const parts = fq.split('.');
+    out.name = parts.pop();
+    out.schema = parts.join('.');
+  }
+
+  // Column list (naive but robust for most TD DDL)
+  const colBlockMatch = src.match(/\(([\s\S]*?)\)\s*(?:PRIMARY\s+INDEX|UNIQUE\s+PRIMARY\s+INDEX|PARTITION\s+BY|WITH\s+DATA|ON\s+COMMIT|;)/i) ||
+                        src.match(/\(([\s\S]*?)\)/);
+  if (colBlockMatch) {
+    const colBlock = colBlockMatch[1];
+    // split by commas not inside parentheses
+    const parts = [];
+    let buf='', depth=0;
+    for (let c of colBlock) {
+      if (c==='(') depth++;
+      if (c===')') depth--;
+      if (c===',' && depth===0) { parts.push(buf); buf=''; }
+      else buf += c;
+    }
+    if (buf.trim()) parts.push(buf);
+
+    for (const p of parts) {
+      const line = p.trim();
+      if (!line) continue;
+      // Constraint lines (PRIMARY KEY, UNIQUE, CHECK, FOREIGN KEY)
+      if (/^(PRIMARY|UNIQUE|CHECK|FOREIGN)\b/i.test(line)) {
+        out.constraints.push(line.replace(/\s+/g,' ').trim());
+        continue;
+      }
+      const m = line.match(/^([A-Za-z0-9_"]+)\s+(.+)$/);
+      if (m) {
+        const colName = m[1].replace(/"/g,'');
+        const typeAndRest = m[2].trim();
+        out.columns.push({ name: colName, tdType: typeAndRest });
+      }
+    }
+  }
+
+  // PI / PARTITION BY
+  const piMatch = src.match(/(?:UNIQUE\s+)?PRIMARY\s+INDEX\s*\(([^)]+)\)/i);
+  if (piMatch) out.primaryIndex = piMatch[1].split(',').map(s=>s.trim().replace(/"/g,''));
+  const partMatch = src.match(/PARTITION\s+BY\s*\(([^)]+)\)/i) || src.match(/PARTITION\s+BY\s+([^\n;]+)/i);
+  if (partMatch) out.partitionBy = [partMatch[1].trim()];
+
+  // Unique/PK constraints elsewhere
+  const pkMatch = src.match(/PRIMARY\s+KEY\s*\(([^)]+)\)/i);
+  if (pkMatch) out.constraints.push(`PRIMARY KEY (${pkMatch[1]})`);
+  const uqMatches = [...src.matchAll(/UNIQUE\s*\(([^)]+)\)/ig)];
+  uqMatches.forEach(m=>out.constraints.push(`UNIQUE (${m[1]})`));
+
+  return out;
+}
+
+// Heuristic recommendation
+function recommend(out, mode, why) {
+  if (mode !== 'auto') return mode;
+  if (out.kind === 'view') return 'view';
+  if (out.kind === 'volatile') {
+    why.push(`- Volatile table detected → Recommend Delta (temporary analogs are views/temp tables at runtime).`);
+    return 'delta';
+  }
+  // Table heuristics
+  const hasKeys = out.constraints.some(c=>/PRIMARY\s+KEY|UNIQUE/i.test(c));
+  const mayUpsert = /JOURNAL|FALLBACK|MERGEBLOCKRATIO|MAP\s*=|CHECKSUM/i.test(out.raw);
+  const hasPkIdx = out.primaryIndex.length>0;
+  // Prefer Delta when:
+  if (hasKeys || mayUpsert || hasPkIdx) {
+    why.push(`- Keys/PI or TD features implying updates/merges found → Recommend Delta for ACID & MERGE.`);
+    return 'delta';
+  }
+  // Default to Delta anyway (Databricks default & governance)
+  why.push(`- No strong signals for Parquet-only; defaulting to Delta for governance, schema evolution, and deletes/merges.`);
+  return 'delta';
+}
+
+function toDatabricks(out, targetNs, targetName, choice, opts) {
+  const why = [];
+  const textMode = opts.textMode;
+  const emitConstraints = opts.emitConstraints;
+  const usePartition = opts.usePartition;
+  const useCluster = opts.useCluster;
+
+  let finalName = (targetName||out.name||'converted_object');
+  let fqTarget = targetNs ? `${targetNs}.${finalName}` : finalName;
+
+  if (out.kind === 'view' || choice === 'view') {
+    // Attempt to capture SELECT
+    const selMatch = out.raw.match(/AS\s+([\s\S]+)$/i);
+    const selectSql = selMatch ? selMatch[1].trim().replace(/;+\s*$/,'') : '-- TODO: Provide SELECT body';
+    why.push(`- Object is a VIEW → emitting CREATE VIEW with original SELECT (light syntax normalization only).`);
+    const sql = `CREATE OR REPLACE VIEW ${fqTarget} AS
+${selectSql};`;
+    return { sql, why, detected:`VIEW (${out.fqName||out.name||''})`, recommendation:'VIEW' };
+  }
+
+  // Table path
+  const cols = out.columns.map(c=>{
+    // detect NOT NULL
+    const notnull = /NOT\s+NULL/i.test(c.tdType);
+    const tdTypeOnly = c.tdType.replace(/\s+NOT\s+NULL/gi,'').replace(/\s+DEFAULT\s+.+$/i,'').replace(/FORMAT\s+'[^']+'/i,'').replace(/\s+CASESPECIFIC/ig,'').trim();
+    const mapped = mapType(tdTypeOnly, textMode, why);
+    return `  ${c.name} ${mapped}${notnull?' NOT NULL':''}`;
+  });
+
+  // Table properties for Delta
+  const deltaProps = [
+    `'delta.autoOptimize.optimizeWrite' = 'true'`,
+    `'delta.autoOptimize.autoCompact' = 'true'`,
+    `'delta.enableDeletionVectors' = 'true'`,
+    `'delta.minReaderVersion' = '3'`,
+    `'delta.minWriterVersion' = '7'`,
+    `'delta.logRetentionDuration' = '30 days'`,
+    `'delta.deletedFileRetentionDuration' = '30 days'`
+  ];
+
+  let body = '';
+  let extras = [];
+
+  // Constraints
+  const constraints = [];
+  for (const c of out.constraints) {
+    if (/PRIMARY\s+KEY\s*\(([^)]+)\)/i.test(c)) {
+      const cols = c.match(/\(([^)]+)\)/)[1].split(',').map(x=>x.trim()).join(', ');
+      if (emitConstraints) constraints.push(`  CONSTRAINT pk_${finalName} PRIMARY KEY (${cols}) NOT ENFORCED`);
+      else extras.push(`-- TD PRIMARY KEY(${cols}) → informational only in Databricks`);
+    } else if (/UNIQUE\s*\(([^)]+)\)/i.test(c)) {
+      const cols = c.match(/\(([^)]+)\)/)[1].split(',').map(x=>x.trim()).join(', ');
+      if (emitConstraints) constraints.push(`  CONSTRAINT uq_${finalName}_${Math.random().toString(36).slice(2,6)} UNIQUE (${cols}) NOT ENFORCED`);
+      else extras.push(`-- TD UNIQUE(${cols}) → record preserved as comment`);
+    } else if (/CHECK|FOREIGN\s+KEY/i.test(c)) {
+      extras.push(`-- Constraint preserved: ${c}`);
+    }
+  }
+
+  // Partition/Cluster mapping from TD PRIMARY INDEX / PARTITION BY
+  let partClause = '';
+  let clusterClause = '';
+  if (out.primaryIndex.length) {
+    if (usePartition) {
+      partClause = `\nPARTITIONED BY (${out.primaryIndex.join(', ')})`;
+      extras.push(`-- TD PRIMARY INDEX mapped to PARTITIONED BY; consider CLUSTER BY for skewed keys.`);
+    } else if (useCluster) {
+      clusterClause = `\nCLUSTER BY (${out.primaryIndex.join(', ')})`;
+      extras.push(`-- TD PRIMARY INDEX → CLUSTER BY (improves locality for joins & filters).`);
+    } else {
+      extras.push(`-- TD PRIMARY INDEX detected: (${out.primaryIndex.join(', ')})`);
+    }
+  }
+  if (out.partitionBy.length) {
+    extras.push(`-- TD PARTITION BY detected: ${out.partitionBy.join(' | ')} (manual translation to Delta partitioning may be required).`);
+  }
+
+  // Choice
+  let recommendation = '';
+  if (choice === 'delta') {
+    recommendation = 'DELTA TABLE';
+    body = `CREATE OR REPLACE TABLE ${fqTarget} (
+${cols.concat(constraints).join(',\n')}
+)
+USING DELTA${partClause}${clusterClause}
+TBLPROPERTIES (
+  ${deltaProps.join(',\n  ')}
+);`;
+    why.push(`- Using Delta for ACID, MERGE/DELETE, schema evolution, OPTIMIZE/ZORDER support.`);
+  } else {
+    recommendation = 'STANDARD (PARQUET) TABLE';
+    body = `CREATE OR REPLACE TABLE ${fqTarget} (
+${cols.join(',\n')}
+)
+USING PARQUET${partClause}${clusterClause};`;
+    if (constraints.length) extras.push(`-- Constraints not emitted for PARQUET; consider Delta if you need constraints/merges.`);
+    why.push(`- Using PARQUET only (no Delta features). Suitable for simple append-only staging.`)
+  }
+
+  const sql = [body].concat(extras.length?['\n'+extras.join('\n')]:[]).join('\n');
+  const detected = `${(out.kind||'TABLE').toUpperCase()} ${out.fqName?('('+out.fqName+')'):''}`;
+
+  return { sql, why, detected, recommendation };
+}
+
+/* ===== UI glue ===== */
+const el = id=>document.getElementById(id);
+
+el('sampleBtn').onclick = ()=>{
+  el('input').value =
+`CREATE MULTISET TABLE AMESAAPAC_P_WORK.TH_WS_SLS_PERF_RPRT_DELTA ,FALLBACK ,
+     NO BEFORE JOURNAL,
+     NO AFTER JOURNAL,
+     CHECKSUM = DEFAULT,
+     DEFAULT MERGEBLOCKRATIO,
+     MAP = TD_MAP2
+     (
+      DW_CUST_ID BIGINT,
+      CUST_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      BIC_ZCOPADOC VARCHAR(10) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      DW_MTRL_ID BIGINT,
+      MTRL_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      MATL_GRP_4 VARCHAR(3),
+      COMP_CODE VARCHAR(4),
+      CURTYPE VARCHAR(2),
+      PSTNG_DATE DATE FORMAT 'YYYY-MM-DD',
+      CALYEAR INTEGER,
+      CALMONTH VARCHAR(6) NOT NULL
+     )
+PRIMARY INDEX (DW_CUST_ID);`;
+};
+
+el('clearBtn').onclick = ()=>{ el('input').value=''; el('sqlOut').textContent=''; el('why').textContent=''; el('detectedTag').textContent='Detected: —'; el('recommendTag').textContent='Recommendation: —'; };
+
+el('convertBtn').onclick = ()=>{
+  const ddl = el('input').value.trim();
+  if (!ddl) { alert('Please paste Teradata DDL first.'); return; }
+  const parsed = parseTeradata(ddl);
+  const why = [];
+  const mode = el('recoMode').value;
+  const decision = recommend(parsed, mode, why);
+  const choice = decision;
+  const opts = {
+    textMode: el('textMode').value,
+    emitConstraints: el('emitConstraints').checked,
+    usePartition: el('usePartition').checked,
+    useCluster: el('useCluster').checked
+  };
+  const targetNs = el('targetNs').value.trim();
+  const targetName = el('targetName').value.trim();
+  const res = toDatabricks(parsed, targetNs, targetName, choice, opts);
+  el('sqlOut').textContent = res.sql;
+  el('detectedTag').textContent = 'Detected: ' + res.detected;
+  el('recommendTag').textContent = 'Recommendation: ' + res.recommendation;
+  const allWhy = why.concat(res.why);
+  // Extra notes always helpful
+  allWhy.push('\nNotes:');
+  allWhy.push('- DATE/TIME FORMAT clauses are removed; normalize formats during ETL.');
+  allWhy.push('- TIMESTAMP WITH TIME ZONE is mapped to TIMESTAMP (interpretation depends on workspace settings).');
+  allWhy.push('- INTERVAL mapped to STRING; remodel if doing arithmetic.');
+  allWhy.push('- Consider OPTIMIZE and ZORDER after large loads.');
+  el('why').textContent = allWhy.join('\n');
+};
+
+el('copySql').onclick = ()=> copy(el('sqlOut').textContent);
+el('downloadSql').onclick = ()=>{
+  const name = (el('targetName').value.trim() || 'converted_object') + '.sql';
+  dl(name, el('sqlOut').textContent);
+};
+el('downloadExplain').onclick = ()=>{
+  const name = (el('targetName').value.trim() || 'converted_object') + '_explanation.txt';
+  dl(name, el('why').textContent);
+};
+</script>
+</body>
+</html>
