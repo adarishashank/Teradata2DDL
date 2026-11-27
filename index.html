@@ -46,7 +46,7 @@
     <div class="row">
       <div>
         <label class="small">Target catalog.schema (Databricks UC)</label>
-        <input id="targetNs" type="text" placeholder="e.g. uc_dev_apac_mdip_01.gold_amesacoman"/>
+        <input id="targetNs" type="text" placeholder="e.g. my_catalog.my_schema"/>
       </div>
       <div>
         <label class="small">Target table/view name (optional override)</label>
@@ -380,26 +380,26 @@ const el = id=>document.getElementById(id);
 
 el('sampleBtn').onclick = ()=>{
   el('input').value =
-`CREATE MULTISET TABLE AMESAAPAC_P_WORK.TH_WS_SLS_PERF_RPRT_DELTA ,FALLBACK ,
+`CREATE MULTISET TABLE SALES_WORK.SALES_PERF_DELTA ,FALLBACK ,
      NO BEFORE JOURNAL,
      NO AFTER JOURNAL,
      CHECKSUM = DEFAULT,
      DEFAULT MERGEBLOCKRATIO,
      MAP = TD_MAP2
      (
-      DW_CUST_ID BIGINT,
-      CUST_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
-      BIC_ZCOPADOC VARCHAR(10) CHARACTER SET UNICODE NOT CASESPECIFIC,
-      DW_MTRL_ID BIGINT,
-      MTRL_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
-      MATL_GRP_4 VARCHAR(3),
-      COMP_CODE VARCHAR(4),
-      CURTYPE VARCHAR(2),
-      PSTNG_DATE DATE FORMAT 'YYYY-MM-DD',
-      CALYEAR INTEGER,
-      CALMONTH VARCHAR(6) NOT NULL
+      CUSTOMER_KEY BIGINT,
+      CUSTOMER_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      DOCUMENT_NO VARCHAR(10) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      MATERIAL_KEY BIGINT,
+      MATERIAL_ID VARCHAR(100) CHARACTER SET UNICODE NOT CASESPECIFIC,
+      MATERIAL_GROUP VARCHAR(3),
+      COMPANY_CODE VARCHAR(4),
+      CURRENCY_TYPE VARCHAR(2),
+      POSTING_DATE DATE FORMAT 'YYYY-MM-DD',
+      CAL_YEAR INTEGER,
+      CAL_MONTH VARCHAR(6) NOT NULL
      )
-PRIMARY INDEX (DW_CUST_ID);`;
+PRIMARY INDEX (CUSTOMER_KEY);`;
 };
 
 el('clearBtn').onclick = ()=>{ el('input').value=''; el('sqlOut').textContent=''; el('why').textContent=''; el('detectedTag').textContent='Detected: —'; el('recommendTag').textContent='Recommendation: —'; };
